@@ -605,7 +605,7 @@ const ITEM_INFO = {
   '夏タイヤ買替え': '普段使う夏用（ノーマル）タイヤです。溝がすり減るほか、ゴムが年数とともに硬くなりひび割れるため、溝が残っていても製造から5年ほどでの交換がすすめられます。残り溝が1.6mm（スリップサイン）を下回ると車検に通りません。',
   '冬タイヤ買替え': '雪道・凍結路用のスタッドレスタイヤです。ゴムが硬くなると氷の上で止まりにくくなるため、3〜5シーズンが交換の目安です。残り溝が新品の50%（プラットフォーム）まで減ると冬用タイヤとしては使えません。雪が降る地域に住む人や、冬に雪道を走る人向けです。',
 };
-const SHAKEN_INFO = '車が国の保安基準に適合しているかを確認する、法律で決められた検査（自動車検査登録制度）です。自家用の乗用車は、新車登録から3年後に初回、その後は2年ごとに受けます。満了日を過ぎた車は公道を走れません。満了日の2ヶ月前から受けられ、その期間に受ければ次の満了日は元の満了日から2年後になります。このアプリでは初度登録日から満了日を計算し、2ヶ月前からお知らせします（車検証の有効期間満了日と違う場合は、初度登録日を確認してください）。';
+const SHAKEN_INFO = '車が国の保安基準に適合しているかを確認する、法律で決められた検査（自動車検査登録制度）です。自家用の乗用車は、新車登録から3年後に初回、その後は2年ごとに受けます。満了日を過ぎた車は公道を走れません。満了日の2ヶ月前から受けられます。このアプリでは、車検を記録すると実施日の2年後を、記録がなければ初度登録日の3年後（過ぎていれば以降2年ごと）を次回の満了日とし、2ヶ月前からお知らせします。正確な満了日は車検証やフロントガラスの検査標章で確認してください。';
 const CAR_ICONS =['🚗','🚙','🚕','🏎️','🚐','🛻','🚚','🚛','🚌','🚓','🚑','🚒','🏍️','🛵','🚜','🚲'];
 const DEFAULT_ICON = '🚗';
 const DEFAULT_ENGINE = 'ガソリン';
@@ -718,27 +718,27 @@ function parseYmd(s) {
   return new Date(y, m - 1, d);
 }
 
-// k回目（0始まり）の車検の満了日：初度登録から3年、以降2年ごと（その前日まで有効）
-function shakenDeadline(firstReg, k) {
-  const f = parseYmd(firstReg);
-  return new Date(f.getFullYear() + SHAKEN_FIRST_YEARS + SHAKEN_YEARS * k, f.getMonth(), f.getDate() - 1);
+// n年後の同じ日（2/29 は、うるう年でなければ 2/28）
+function addYears(s, n) {
+  const d = parseYmd(s);
+  const r = new Date(d.getFullYear() + n, d.getMonth(), d.getDate());
+  return r.getMonth() === d.getMonth() ? r : new Date(d.getFullYear() + n, d.getMonth() + 1, 0);
 }
 
+// 次回の車検満了日
+// ・記録あり：最後の実施日の2年後
+// ・記録なし：初度登録日の3年後。それを過ぎていれば、以降2年ごとのうち今日以降の最初の日（目安）
 function shakenStatus(item, car) {
   if (!car.firstRegistration) return { code: 'none', needsFirstReg: true, nextDate: null, nextMileage: null };
   const today = new Date(); today.setHours(0,0,0,0);
   const last = [...item.records].sort((a, b) => a.date < b.date ? 1 : -1)[0];
-  let k = 0;
+  let nextDate;
   if (last) {
-    // 実施日にいちばん近い満了日の分を受けたとみなし、その次が次回
-    // （初回の満了日より1年以上前の記録は、初回の分とはみなさない）
-    const r = parseYmd(last.date), dist = i => Math.abs(shakenDeadline(car.firstRegistration, i) - r);
-    while (dist(k + 1) < dist(k)) k++;
-    if (!(k === 0 && shakenDeadline(car.firstRegistration, 0) - r > 365 * 86400000)) k++;
+    nextDate = addYears(last.date, SHAKEN_YEARS);
   } else {
-    while (shakenDeadline(car.firstRegistration, k) < today) k++;
+    let years = SHAKEN_FIRST_YEARS;
+    while ((nextDate = addYears(car.firstRegistration, years)) < today) years += SHAKEN_YEARS;
   }
-  const nextDate = shakenDeadline(car.firstRegistration, k);
   const diff = Math.ceil((nextDate - today) / 86400000);
   return {
     code: diff < 0 ? 'danger' : diff <= SHAKEN_WARN_DAYS ? 'warning' : 'ok',
@@ -1747,7 +1747,7 @@ function showDetailModal(carId, itemId) {
   const sbClass = { ok:'sb-ok', warning:'sb-warning', danger:'sb-danger', none:'sb-none' };
 
   const intervalParts = [];
-  if (isShaken) intervalParts.push(`初回${SHAKEN_FIRST_YEARS}年・以降${SHAKEN_YEARS}年ごと`);
+  if (isShaken) intervalParts.push(`初回は初度登録から${SHAKEN_FIRST_YEARS}年・以降は実施日から${SHAKEN_YEARS}年`);
   if (item.intervalMonths) intervalParts.push(`${item.intervalMonths}ヶ月ごと`);
   if (item.intervalKm) intervalParts.push(`${item.intervalKm.toLocaleString()}kmごと`);
   const estNote = s.needsFirstReg
