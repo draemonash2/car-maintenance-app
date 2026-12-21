@@ -492,9 +492,9 @@
         <input class="form-control" id="mr-date" type="date">
       </div>
       <div class="form-group" id="mr-expiry-wrap" style="display:none">
-        <label class="form-label" for="mr-expiry">車検証の新しい満了日（任意）</label>
+        <label class="form-label" for="mr-expiry">車検証の満了日（任意）</label>
         <input class="form-control" id="mr-expiry" type="date">
-        <p class="tpl-lead" style="margin:6px 2px 0">車検証の「有効期間の満了する日」を入力すると、その日を次回の満了日にします。空欄なら実施日などから計算します。</p>
+        <p class="tpl-lead" style="margin:6px 2px 0">その車検で交付された車検証の「有効期間の満了する日」です。入力すると、その日を次回の満了日にします。空欄なら実施日などから計算します。</p>
       </div>
       <div class="form-group">
         <label class="form-label" for="mr-mileage">実施時の走行距離（km） <span style="color:var(--danger)">*</span></label>
@@ -610,7 +610,7 @@ const ITEM_INFO = {
   '夏タイヤ買替え': '普段使う夏用（ノーマル）タイヤです。溝がすり減るほか、ゴムが年数とともに硬くなりひび割れるため、溝が残っていても製造から5年ほどでの交換がすすめられます。残り溝が1.6mm（スリップサイン）を下回ると車検に通りません。',
   '冬タイヤ買替え': '雪道・凍結路用のスタッドレスタイヤです。ゴムが硬くなると氷の上で止まりにくくなるため、3〜5シーズンが交換の目安です。残り溝が新品の50%（プラットフォーム）まで減ると冬用タイヤとしては使えません。雪が降る地域に住む人や、冬に雪道を走る人向けです。',
 };
-const SHAKEN_INFO = '車が国の保安基準に適合しているかを確認する、法律で決められた検査（自動車検査登録制度）です。自家用の乗用車は、新車登録から3年後に初回、その後は2年ごとに受けます。満了日を過ぎた車は公道を走れません。満了日の2ヶ月前（2025年3月までは1ヶ月前）から満了日までに受ければ、次の満了日は元の満了日の2年後になります。このアプリでは、車検証の満了日を入力するとその日を使います。入力がなければ、車検の記録からこのルールで（中古車の最初の記録は実施日の2年後として）、記録もなければ初度登録日の3年後（過ぎていれば以降2年ごと）として計算し、2ヶ月前からお知らせします。';
+const SHAKEN_INFO = '車が国の保安基準に適合しているかを確認する、法律で決められた検査（自動車検査登録制度）です。自家用の乗用車は、新車登録から3年後に初回、その後は2年ごとに受けます。満了日を過ぎた車は公道を走れません。満了日の2ヶ月前（2025年3月までは1ヶ月前）から満了日までに受ければ、次の満了日は元の満了日の2年後になります。このアプリでは、車検の記録に車検証の満了日を入力するとその日を使います。入力がなければ、記録の実施日からこのルールで（中古車の最初の記録は実施日の2年後として）、記録もなければ初度登録日の3年後（過ぎていれば以降2年ごと）として計算し、2ヶ月前からお知らせします。';
 const CAR_ICONS =['🚗','🚙','🚕','🏎️','🚐','🛻','🚚','🚛','🚌','🚓','🚑','🚒','🏍️','🛵','🚜','🚲'];
 const DEFAULT_ICON = '🚗';
 const DEFAULT_ENGINE = 'ガソリン';
@@ -649,6 +649,7 @@ function loadState() {
     if (/^\d{4}-\d{2}$/.test(c.purchaseDate || '')) { c.purchaseDate += '-01'; migrated = true; }
     if (c.firstRegistration === undefined) { c.firstRegistration = ''; migrated = true; }
     if (ensureShakenItem(c)) migrated = true;
+    if (migrateShakenExpiry(c)) migrated = true;
     c.items.forEach(i => {
       if (i.reservation) { i.plan = { date: i.reservation.date || '', km: null, since: i.reservation.since || '' }; delete i.reservation; migrated = true; }
     });
@@ -717,6 +718,20 @@ function ensureShakenItem(car) {
   return true;
 }
 
+// v22 で車検の欄に直接入力した満了日を引き継ぐ
+// その満了日のもとになった記録があればそこへ移し、なければ item.expiry に残して計算の出発点にする
+function migrateShakenExpiry(car) {
+  const item = car.items.find(i => i.kind === SHAKEN);
+  if (!item?.expirySetOn) return false;
+  const cert = parseYmd(item.expiry);
+  const origin = item.records
+    .filter(r => r.date <= item.expirySetOn && parseYmd(r.date) < shakenWindowStart(cert, r.date))
+    .sort((a, b) => a.date < b.date ? 1 : -1)[0];
+  if (origin) { origin.expiry = item.expiry; delete item.expiry; }
+  delete item.expirySetOn;
+  return true;
+}
+
 // 'YYYY-MM-DD' を日付（ローカル時刻の0時）に
 function parseYmd(s) {
   const [y, m, d] = s.split('-').map(Number);
@@ -758,18 +773,13 @@ function shakenNextAfterRecords(car, records, start) {
   return next;
 }
 
-// 次回の車検満了日（source: cert=車検証の入力値 / record=記録から計算 / estimate=初度登録日から推定）
+// 次回の車検満了日（source: cert=入力された車検証の満了日 / record=記録から計算 / estimate=初度登録日から推定）
 function shakenStatus(item, car) {
   const today = new Date(); today.setHours(0,0,0,0);
   const last = [...item.records].sort((a, b) => a.date < b.date ? 1 : -1)[0];
-  // 車検の欄で入力した満了日。これより前の記録はその日に反映済みなので、後から受けた分だけをたどる
-  const cert = item.expiry ? parseYmd(item.expiry) : null;
-  const records = cert ? item.records.filter(r => r.date > item.expirySetOn || parseYmd(r.date) >= shakenWindowStart(cert, r.date)) : item.records;
-  let nextDate = cert, source = 'cert';
-  if (records.length) {
-    nextDate = shakenNextAfterRecords(car, records, cert);
-    source = [...records].sort((a, b) => a.date < b.date ? 1 : -1)[0].expiry ? 'cert' : 'record';
-  }
+  const start = item.expiry ? parseYmd(item.expiry) : null; // v22 から引き継いだ満了日
+  let nextDate = shakenNextAfterRecords(car, item.records, start);
+  let source = last && !last.expiry ? 'record' : 'cert';
   if (!nextDate) {
     if (!car.firstRegistration) return { code: 'none', needsFirstReg: true, nextDate: null, nextMileage: null };
     let years = SHAKEN_FIRST_YEARS;
@@ -787,31 +797,10 @@ function shakenStatus(item, car) {
 const SHAKEN_SOURCE = { cert: '車検証の満了日', record: '実施日の記録から計算', estimate: '初度登録日から推定' };
 
 function shakenText(s) {
-  if (!s.nextDate) return '車検証の満了日か初度登録日を入力してください';
+  if (!s.nextDate) return '前回の車検か初度登録日を登録してください';
   const today = new Date(); today.setHours(0,0,0,0);
   const diff = Math.ceil((s.nextDate - today) / 86400000);
   return `満了日 ${fmtDate(s.nextDate)}（${diff < 0 ? `${-diff}日超過⚠` : diff === 0 ? '今日まで' : `あと${diff}日`}）`;
-}
-
-function saveShakenExpiry() {
-  const car = state.cars.find(c => c.id === modalCtx.carId);
-  const item = car?.items.find(i => i.id === modalCtx.itemId);
-  if (!item) return;
-  const value = document.getElementById('shaken-expiry').value;
-  delete item.expiry;
-  delete item.expirySetOn;
-  if (value) {
-    item.expiry = value;
-    item.expirySetOn = todayStr();
-  } else {
-    // 空欄で保存したら計算に戻す
-    const latest = [...item.records].sort((a, b) => a.date < b.date ? 1 : -1)[0];
-    if (latest) delete latest.expiry;
-  }
-  save();
-  showDetailModal(car.id, item.id);
-  render();
-  checkAndNotify();
 }
 
 function deleteCar(id) {
@@ -1521,7 +1510,7 @@ function sanitizeBackup(raw) {
     items: (Array.isArray(c.items) ? c.items : []).filter(i => i && typeof i === 'object').map(i => ({
       id: id(i.id),
       ...(i.kind === SHAKEN ? { kind: SHAKEN } : {}),
-      ...(i.kind === SHAKEN && date(i.expiry) ? { expiry: i.expiry, expirySetOn: date(i.expirySetOn) || todayStr() } : {}),
+      ...(i.kind === SHAKEN && date(i.expiry) ? { expiry: i.expiry, ...(date(i.expirySetOn) ? { expirySetOn: i.expirySetOn } : {}) } : {}),
       name: str(i.name, 50) || '名称未設定',
       intervalMonths: optNum(i.intervalMonths),
       intervalKm: optNum(i.intervalKm),
@@ -1536,6 +1525,7 @@ function sanitizeBackup(raw) {
     const shaken = c.items.filter(i => i.kind === SHAKEN);
     shaken.slice(1).forEach(i => delete i.kind); // 車検の項目は1つだけ
     ensureShakenItem(c);
+    migrateShakenExpiry(c);
   });
   return sanitized;
 }
@@ -1821,19 +1811,21 @@ function showDetailModal(carId, itemId) {
   const statusLabel = { ok:'良好 ✅', warning:'もうすぐ ⚠️', danger:'時期超過 🔴', none:'未記録' };
   const sbClass = { ok:'sb-ok', warning:'sb-warning', danger:'sb-danger', none:'sb-none' };
   if (isShaken) Object.assign(statusLabel, { danger:'期限切れ 🔴', none:'未設定' });
-  const certValue = isShaken ? item.expiry || (s.source === 'cert' ? fmtDateInput(s.nextDate) : '') : '';
 
   const intervalParts = [];
   if (isShaken) intervalParts.push(`初回は初度登録から${SHAKEN_FIRST_YEARS}年・以降は${SHAKEN_YEARS}年ごと`);
   if (item.intervalMonths) intervalParts.push(`${item.intervalMonths}ヶ月ごと`);
   if (item.intervalKm) intervalParts.push(`${item.intervalKm.toLocaleString()}kmごと`);
+  // 初回の満了日（初度登録の3年後）より後の推定は、車検の周期がずれていると外れる
+  const firstDue = isShaken && s.estimated && +s.nextDate === +addYears(car.firstRegistration, SHAKEN_FIRST_YEARS);
   const estNote = isShaken
-    ? `<div class="resv-box">
-      <div class="resv-title">車検証の満了日</div>
-      <p class="resv-desc">車検証の「有効期間の満了する日」を入力すると、計算ではなくこの日を使います。空欄にして保存すると計算に戻ります。</p>
-      <div class="plan-grid"><input type="date" id="shaken-expiry" class="form-control" aria-label="車検証の満了日" value="${certValue}"></div>
-      <div class="plan-actions"><span></span><button class="btn-pill" onclick="saveShakenExpiry()">満了日を保存</button></div>
-    </div>`
+    ? (s.needsFirstReg
+        ? '<p class="tpl-lead" style="text-align:center">前回の車検を記録するか、車の編集画面で初度登録日（新車は購入日）を設定すると、満了日が近づいたらお知らせします。</p>'
+      : firstDue
+        ? `<p class="tpl-lead" style="text-align:center">初度登録日（${fmtDate(car.firstRegistration)}）の${SHAKEN_FIRST_YEARS}年後を、初回の満了日としています。</p>`
+      : s.estimated
+        ? `<p class="tpl-lead" style="text-align:center">初度登録日（${fmtDate(car.firstRegistration)}）から推定した日なので、実際とずれることがあります。前回の車検を、車検証の満了日を入れて記録すると正確になります（実施日はおおよそで構いません）。</p>`
+      : '')
     : s.estimated
     ? `<p class="tpl-lead" style="text-align:center">まだ記録がないため、初度登録日（${fmtDate(car.firstRegistration)}・0 km）から計算した目安です。実施したことがあれば記録すると正確になります。</p>`
     : '';
@@ -1961,8 +1953,6 @@ function saveRecordModal() {
   }
   if (isShaken && rec) {
     if (expiry) rec.expiry = expiry; else delete rec.expiry;
-    // 車検の欄で入力した日と同じか新しい満了日が入ったら、記録の方を使う
-    if (expiry && item.expiry && expiry >= item.expiry) { delete item.expiry; delete item.expirySetOn; }
     save();
   }
   closeModal('modal-record');
