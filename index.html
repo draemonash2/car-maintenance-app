@@ -491,6 +491,11 @@
         <label class="form-label" for="mr-date">実施日 <span style="color:var(--danger)">*</span></label>
         <input class="form-control" id="mr-date" type="date">
       </div>
+      <div class="form-group" id="mr-expiry-wrap" style="display:none">
+        <label class="form-label" for="mr-expiry">車検証の新しい満了日（任意）</label>
+        <input class="form-control" id="mr-expiry" type="date">
+        <p class="tpl-lead" style="margin:6px 2px 0">車検証の「有効期間の満了する日」を入力すると、その日を次回の満了日にします。空欄なら実施日などから計算します。</p>
+      </div>
       <div class="form-group">
         <label class="form-label" for="mr-mileage">実施時の走行距離（km） <span style="color:var(--danger)">*</span></label>
         <input class="form-control" id="mr-mileage" type="number" placeholder="0" min="0">
@@ -605,7 +610,7 @@ const ITEM_INFO = {
   '夏タイヤ買替え': '普段使う夏用（ノーマル）タイヤです。溝がすり減るほか、ゴムが年数とともに硬くなりひび割れるため、溝が残っていても製造から5年ほどでの交換がすすめられます。残り溝が1.6mm（スリップサイン）を下回ると車検に通りません。',
   '冬タイヤ買替え': '雪道・凍結路用のスタッドレスタイヤです。ゴムが硬くなると氷の上で止まりにくくなるため、3〜5シーズンが交換の目安です。残り溝が新品の50%（プラットフォーム）まで減ると冬用タイヤとしては使えません。雪が降る地域に住む人や、冬に雪道を走る人向けです。',
 };
-const SHAKEN_INFO = '車が国の保安基準に適合しているかを確認する、法律で決められた検査（自動車検査登録制度）です。自家用の乗用車は、新車登録から3年後に初回、その後は2年ごとに受けます。満了日を過ぎた車は公道を走れません。満了日の2ヶ月前から受けられます。このアプリでは、車検を記録すると実施日の2年後を、記録がなければ初度登録日の3年後（過ぎていれば以降2年ごと）を次回の満了日とし、2ヶ月前からお知らせします。正確な満了日は車検証やフロントガラスの検査標章で確認してください。';
+const SHAKEN_INFO = '車が国の保安基準に適合しているかを確認する、法律で決められた検査（自動車検査登録制度）です。自家用の乗用車は、新車登録から3年後に初回、その後は2年ごとに受けます。満了日を過ぎた車は公道を走れません。満了日の2ヶ月前（2025年3月までは1ヶ月前）から満了日までに受ければ、次の満了日は元の満了日の2年後になります。このアプリでは、車検証の満了日を入力するとその日を使います。入力がなければ、車検の記録からこのルールで（中古車の最初の記録は実施日の2年後として）、記録もなければ初度登録日の3年後（過ぎていれば以降2年ごと）として計算し、2ヶ月前からお知らせします。';
 const CAR_ICONS =['🚗','🚙','🚕','🏎️','🚐','🛻','🚚','🚛','🚌','🚓','🚑','🚒','🏍️','🛵','🚜','🚲'];
 const DEFAULT_ICON = '🚗';
 const DEFAULT_ENGINE = 'ガソリン';
@@ -725,26 +730,88 @@ function addYears(s, n) {
   return r.getMonth() === d.getMonth() ? r : new Date(d.getFullYear() + n, d.getMonth() + 1, 0);
 }
 
-// 次回の車検満了日
-// ・記録あり：最後の実施日の2年後
-// ・記録なし：初度登録日の3年後。それを過ぎていれば、以降2年ごとのうち今日以降の最初の日（目安）
+// この日以降に受ければ、次回は元の満了日の2年後になる（2025年4月から満了日の2か月前、それより前は1か月前）
+function shakenWindowStart(deadline, recordDate) {
+  const months = recordDate >= '2025-04-01' ? 2 : 1;
+  const y = deadline.getFullYear(), m = deadline.getMonth() - months;
+  const r = new Date(y, m, deadline.getDate());
+  return r.getDate() === deadline.getDate() ? r : new Date(y, m + 1, 0);
+}
+
+// 記録を古い順にたどって次回の満了日を求める
+// ・満了日前の受検できる期間内なら元の満了日の2年後、それより前や満了後なら実施日の2年後
+// ・最初の記録の元の満了日は、新車なら初度登録日から推定する。中古車は以前の周期が分からないので実施日の2年後
+// ・車検証の満了日を入力した記録は、計算せずにその日を使う
+function shakenNextAfterRecords(car, records, start) {
+  let next = start;
+  [...records].sort((a, b) => a.date < b.date ? -1 : 1).forEach(rec => {
+    if (rec.expiry) { next = parseYmd(rec.expiry); return; }
+    const done = parseYmd(rec.date);
+    let deadline = next;
+    if (!deadline && car.boughtNew === true && car.firstRegistration) {
+      let years = SHAKEN_FIRST_YEARS;
+      while ((deadline = addYears(car.firstRegistration, years)) < done) years += SHAKEN_YEARS;
+    }
+    const keeps = deadline && done >= shakenWindowStart(deadline, rec.date) && done <= deadline;
+    next = addYears(keeps ? fmtDateInput(deadline) : rec.date, SHAKEN_YEARS);
+  });
+  return next;
+}
+
+// 次回の車検満了日（source: cert=車検証の入力値 / record=記録から計算 / estimate=初度登録日から推定）
 function shakenStatus(item, car) {
-  if (!car.firstRegistration) return { code: 'none', needsFirstReg: true, nextDate: null, nextMileage: null };
   const today = new Date(); today.setHours(0,0,0,0);
   const last = [...item.records].sort((a, b) => a.date < b.date ? 1 : -1)[0];
-  let nextDate;
-  if (last) {
-    nextDate = addYears(last.date, SHAKEN_YEARS);
-  } else {
+  // 車検の欄で入力した満了日。これより前の記録はその日に反映済みなので、後から受けた分だけをたどる
+  const cert = item.expiry ? parseYmd(item.expiry) : null;
+  const records = cert ? item.records.filter(r => r.date > item.expirySetOn || parseYmd(r.date) >= shakenWindowStart(cert, r.date)) : item.records;
+  let nextDate = cert, source = 'cert';
+  if (records.length) {
+    nextDate = shakenNextAfterRecords(car, records, cert);
+    source = [...records].sort((a, b) => a.date < b.date ? 1 : -1)[0].expiry ? 'cert' : 'record';
+  }
+  if (!nextDate) {
+    if (!car.firstRegistration) return { code: 'none', needsFirstReg: true, nextDate: null, nextMileage: null };
     let years = SHAKEN_FIRST_YEARS;
     while ((nextDate = addYears(car.firstRegistration, years)) < today) years += SHAKEN_YEARS;
+    source = 'estimate';
   }
   const diff = Math.ceil((nextDate - today) / 86400000);
   return {
     code: diff < 0 ? 'danger' : diff <= SHAKEN_WARN_DAYS ? 'warning' : 'ok',
-    estimated: !last, nextDate, nextMileage: null,
+    source, estimated: source === 'estimate', nextDate, nextMileage: null,
     lastDate: last ? new Date(last.date) : null, lastMileage: last ? last.mileage : null,
   };
+}
+
+const SHAKEN_SOURCE = { cert: '車検証の満了日', record: '実施日の記録から計算', estimate: '初度登録日から推定' };
+
+function shakenText(s) {
+  if (!s.nextDate) return '車検証の満了日か初度登録日を入力してください';
+  const today = new Date(); today.setHours(0,0,0,0);
+  const diff = Math.ceil((s.nextDate - today) / 86400000);
+  return `満了日 ${fmtDate(s.nextDate)}（${diff < 0 ? `${-diff}日超過⚠` : diff === 0 ? '今日まで' : `あと${diff}日`}）`;
+}
+
+function saveShakenExpiry() {
+  const car = state.cars.find(c => c.id === modalCtx.carId);
+  const item = car?.items.find(i => i.id === modalCtx.itemId);
+  if (!item) return;
+  const value = document.getElementById('shaken-expiry').value;
+  delete item.expiry;
+  delete item.expirySetOn;
+  if (value) {
+    item.expiry = value;
+    item.expirySetOn = todayStr();
+  } else {
+    // 空欄で保存したら計算に戻す
+    const latest = [...item.records].sort((a, b) => a.date < b.date ? 1 : -1)[0];
+    if (latest) delete latest.expiry;
+  }
+  save();
+  showDetailModal(car.id, item.id);
+  render();
+  checkAndNotify();
 }
 
 function deleteCar(id) {
@@ -849,6 +916,7 @@ function addRecord(carId, itemId, date, mileage, notes) {
 function planState(item, car) {
   const p = item.plan;
   if (!p) return null;
+  if (item.kind === SHAKEN && getStatus(item, car).code === 'danger') return null;
   const byDate = p.date && todayStr() >= p.date;
   const byKm = p.km && car.totalMileage >= p.km;
   return byDate || byKm ? 'due' : 'active';
@@ -873,7 +941,7 @@ function savePlan() {
   const item = car?.items.find(i => i.id === modalCtx.itemId);
   if (!item) return;
   const date = document.getElementById('plan-date').value || '';
-  const km = +document.getElementById('plan-km').value || 0;
+  const km = +document.getElementById('plan-km')?.value || 0;
   if (date && date <= todayStr()) { alert('予定日は明日以降の日付を入れてください'); return; }
   if (km && km <= car.totalMileage) { alert(`予定の走行距離は、今の総走行距離（${car.totalMileage.toLocaleString()} km）より大きい値を入れてください`); return; }
   item.plan = { date, km: km || null, since: todayStr() };
@@ -963,7 +1031,7 @@ function esc(s) {
 }
 
 function nextText(s, item) {
-  if (s.needsFirstReg) return '初度登録日を設定すると次回の時期を計算します';
+  if (item.kind === SHAKEN) return shakenText(s);
   if (s.code === 'none') return item.records?.length ? '間隔未設定' : 'メンテナンス未記録';
   const t = nextTextBody(s);
   return s.estimated ? `${t} · 未記録のため初度登録から計算` : t;
@@ -1052,11 +1120,12 @@ function renderMain() {
     </h2>
     <div class="info-row"><span class="info-label">購入日</span><span class="info-value">${car.purchaseDate ? fmtDate(car.purchaseDate) : '未設定'}${car.boughtNew === false ? '（中古車）' : car.boughtNew ? '（新車）' : ''}</span></div>
     <div class="info-row"><span class="info-label">初度登録日</span><span class="info-value">${car.firstRegistration ? fmtDate(car.firstRegistration) : '未設定'}</span></div>
-    ${shakenInfoRow(car)}
     <div class="info-row"><span class="info-label">総走行距離</span><span class="info-value">${car.totalMileage.toLocaleString()} km</span></div>
     ${car.engineType  ? `<div class="info-row"><span class="info-label">エンジン</span><span class="info-value">${esc(car.engineType)}</span></div>`  : ''}
     ${car.missionType ? `<div class="info-row"><span class="info-label">ミッション</span><span class="info-value">${esc(car.missionType)}</span></div>` : ''}
   </div>`;
+
+  html += shakenCardHTML(car);
 
   html += mileageCardHTML(car);
 
@@ -1069,12 +1138,13 @@ function renderMain() {
     </div>
   </div>`;
 
-  if (!car.items.length) {
+  const maintItems = car.items.filter(i => i.kind !== SHAKEN);
+  if (!maintItems.length) {
     html += `<div class="empty-state"><div class="emo">🔧</div><p>まだ項目がありません<br>「＋」ボタンで追加してください</p></div>`;
   } else {
     html += `<div class="items-list">`;
     let anyEst = false;
-    car.items.forEach(item => {
+    maintItems.forEach(item => {
       const s = getStatus(item, car);
       const rs = planState(item, car);
       if (s.estimated) anyEst = true;
@@ -1094,18 +1164,22 @@ function renderMain() {
   el.innerHTML = html;
 }
 
-function shakenInfoRow(car) {
+function shakenCardHTML(car) {
   const item = car.items.find(i => i.kind === SHAKEN);
   if (!item) return '';
-  const s = getStatus(item, car);
-  let v = '初度登録日を設定してください';
-  if (s.nextDate) {
-    const today = new Date(); today.setHours(0,0,0,0);
-    const diff = Math.ceil((s.nextDate - today) / 86400000);
-    const color = s.code === 'danger' ? 'var(--danger)' : s.code === 'warning' ? 'var(--warning)' : 'inherit';
-    v = `<span style="color:${color}">${fmtDate(s.nextDate)}（${diff < 0 ? `${-diff}日超過` : diff === 0 ? '今日まで' : `あと${diff}日`}）</span>`;
-  }
-  return `<div class="info-row" style="cursor:pointer" onclick="showDetailModal('${car.id}','${item.id}')"><span class="info-label">車検満了日</span><span class="info-value">${v}</span></div>`;
+  const s = getStatus(item, car), rs = planState(item, car);
+  const color = s.code === 'danger' ? 'var(--danger)' : s.code === 'warning' ? 'var(--warning)' : 'inherit';
+  return `<div class="section-header"><h3>車検</h3></div>
+  <div class="items-list">
+    <div class="item-row" onclick="showDetailModal('${car.id}','${item.id}')">
+      <div class="status-dot s-${s.code}${s.estimated ? ' est' : ''}${rs === 'active' ? ' muted' : ''}"></div>
+      <div class="item-info">
+        <div class="item-name" style="color:${color}">${esc(s.nextDate ? shakenText(s) : '満了日 未設定')}${rs ? planChip(item, rs) : ''}</div>
+        <div class="item-next">${s.nextDate ? SHAKEN_SOURCE[s.source] : esc(shakenText(s))}</div>
+      </div>
+      <div class="item-chevron">›</div>
+    </div>
+  </div>`;
 }
 
 // ── 走行距離の推移グラフ（記録ごとの折れ線） ──
@@ -1447,6 +1521,7 @@ function sanitizeBackup(raw) {
     items: (Array.isArray(c.items) ? c.items : []).filter(i => i && typeof i === 'object').map(i => ({
       id: id(i.id),
       ...(i.kind === SHAKEN ? { kind: SHAKEN } : {}),
+      ...(i.kind === SHAKEN && date(i.expiry) ? { expiry: i.expiry, expirySetOn: date(i.expirySetOn) || todayStr() } : {}),
       name: str(i.name, 50) || '名称未設定',
       intervalMonths: optNum(i.intervalMonths),
       intervalKm: optNum(i.intervalKm),
@@ -1454,7 +1529,7 @@ function sanitizeBackup(raw) {
       ...((p => p && typeof p === 'object'
         ? { plan: { date: date(p.date) || '', km: num(p.km) || null, since: date(p.since) || '' } } : {})(i.plan || i.reservation)),
       records: (Array.isArray(i.records) ? i.records : [])
-        .filter(r => date(r?.date)).map(r => ({ id: id(r.id), date: r.date, mileage: num(r.mileage), notes: str(r.notes, 1000) })),
+        .filter(r => date(r?.date)).map(r => ({ id: id(r.id), date: r.date, mileage: num(r.mileage), notes: str(r.notes, 1000), ...(date(r.expiry) ? { expiry: r.expiry } : {}) })),
     })),
   }));
   sanitized.forEach(c => {
@@ -1503,7 +1578,7 @@ function showMileageModal(carId) {
 function renderMileageHistory(car) {
   const rows = [
     ...(car.mileageLog || []).map(l => ({ date: l.date, km: l.mileage, logId: l.id, label: l.notes || '' })),
-    ...car.items.flatMap(i => i.records.map(r => ({ date: r.date, km: r.mileage, label: `メンテ記録：${i.name}` }))),
+    ...car.items.flatMap(i => i.records.map(r => ({ date: r.date, km: r.mileage, label: i.kind === SHAKEN ? '車検の記録' : `メンテ記録：${i.name}` }))),
   ].sort((a, b) => a.date < b.date ? 1 : a.date > b.date ? -1 : 0);
   document.getElementById('mm-history').innerHTML = rows.length
     ? rows.map(r => `<div class="record-item${r.logId && r.logId === modalCtx.editLogId ? ' editing' : ''}">
@@ -1682,7 +1757,7 @@ function deleteCarConfirm() {
 function showItemModal(carId, itemId) {
   const car = state.cars.find(c => c.id === carId);
   const item = itemId ? car?.items.find(i => i.id === itemId) : null;
-  document.getElementById('modal-item-title').textContent = item ? '項目を編集' : '項目を追加';
+  document.getElementById('modal-item-title').textContent = item?.kind === SHAKEN ? '車検の備考' : item ? '項目を編集' : '項目を追加';
   document.getElementById('mi-carid').value = carId;
   document.getElementById('mi-id').value = itemId || '';
   document.getElementById('mi-name').value = item?.name || '';
@@ -1745,15 +1820,22 @@ function showDetailModal(carId, itemId) {
   const isShaken = item.kind === SHAKEN;
   const statusLabel = { ok:'良好 ✅', warning:'もうすぐ ⚠️', danger:'時期超過 🔴', none:'未記録' };
   const sbClass = { ok:'sb-ok', warning:'sb-warning', danger:'sb-danger', none:'sb-none' };
+  if (isShaken) Object.assign(statusLabel, { danger:'期限切れ 🔴', none:'未設定' });
+  const certValue = isShaken ? item.expiry || (s.source === 'cert' ? fmtDateInput(s.nextDate) : '') : '';
 
   const intervalParts = [];
-  if (isShaken) intervalParts.push(`初回は初度登録から${SHAKEN_FIRST_YEARS}年・以降は実施日から${SHAKEN_YEARS}年`);
+  if (isShaken) intervalParts.push(`初回は初度登録から${SHAKEN_FIRST_YEARS}年・以降は${SHAKEN_YEARS}年ごと`);
   if (item.intervalMonths) intervalParts.push(`${item.intervalMonths}ヶ月ごと`);
   if (item.intervalKm) intervalParts.push(`${item.intervalKm.toLocaleString()}kmごと`);
-  const estNote = s.needsFirstReg
-    ? '<p class="tpl-lead" style="text-align:center">車の編集画面で初度登録日（新車は購入日）を設定すると、車検の満了日を計算して、近づいたらお知らせします。</p>'
+  const estNote = isShaken
+    ? `<div class="resv-box">
+      <div class="resv-title">車検証の満了日</div>
+      <p class="resv-desc">車検証の「有効期間の満了する日」を入力すると、計算ではなくこの日を使います。空欄にして保存すると計算に戻ります。</p>
+      <div class="plan-grid"><input type="date" id="shaken-expiry" class="form-control" aria-label="車検証の満了日" value="${certValue}"></div>
+      <div class="plan-actions"><span></span><button class="btn-pill" onclick="saveShakenExpiry()">満了日を保存</button></div>
+    </div>`
     : s.estimated
-    ? `<p class="tpl-lead" style="text-align:center">まだ記録がないため、初度登録日（${fmtDate(car.firstRegistration)}${isShaken ? '' : '・0 km'}）から計算した目安です。${isShaken ? '' : '実施したことがあれば記録すると正確になります。'}</p>`
+    ? `<p class="tpl-lead" style="text-align:center">まだ記録がないため、初度登録日（${fmtDate(car.firstRegistration)}・0 km）から計算した目安です。実施したことがあれば記録すると正確になります。</p>`
     : '';
 
   const sorted = [...(item.records||[])].sort((a,b) => new Date(b.date)-new Date(a.date));
@@ -1763,26 +1845,27 @@ function showDetailModal(carId, itemId) {
         <span>${fmtDate(r.date)}</span>
         <span><button class="record-edit" onclick="editRecord('${r.id}')">編集</button><button class="record-delete" onclick="delRec('${carId}','${itemId}','${r.id}')">削除</button></span>
       </div>
-      <div class="record-info">${r.mileage.toLocaleString()}km${r.notes ? ` · ${esc(r.notes)}` : ''}</div>
+      <div class="record-info">${r.mileage.toLocaleString()}km${r.expiry ? ` · 満了日 ${fmtDate(r.expiry)}` : ''}${r.notes ? ` · ${esc(r.notes)}` : ''}</div>
     </div>`).join('')
     : '<p style="color:var(--text2);font-size:14px;text-align:center;padding:16px 0">記録がありません</p>';
 
   document.getElementById('modal-detail-title').textContent = item.name;
   document.getElementById('modal-detail-content').innerHTML = `
     <div style="text-align:center;margin-bottom:16px">
-      <span class="status-badge ${sbClass[s.code]}">${statusLabel[s.code]||'-'}${s.estimated ? '（未記録）' : ''}</span>
+      <span class="status-badge ${sbClass[s.code]}">${statusLabel[s.code]||'-'}${s.estimated ? (isShaken ? '（推定）' : '（未記録）') : ''}</span>
       ${planState(item, car) ? planChip(item, planState(item, car)) : ''}
     </div>
     ${estNote}
-    ${planBoxHTML(item, car)}
+    ${isShaken && s.code === 'danger' ? '' : planBoxHTML(item, car)}
     ${(isShaken ? SHAKEN_INFO : ITEM_INFO[item.name]) ? `<div class="item-desc"><div class="item-desc-title">📖 この項目について</div><p>${esc(isShaken ? SHAKEN_INFO : ITEM_INFO[item.name])}</p></div>` : ''}
     <div class="detail-row"><span class="detail-label">${isShaken ? '間隔' : '交換間隔'}</span><span class="detail-value">${esc(intervalParts.join(' / ')||'なし')}</span></div>
     <div class="detail-row"><span class="detail-label">${isShaken ? '次回（満了日）' : '次回（日付）'}</span><span class="detail-value">${s.nextDate ? fmtDate(s.nextDate) : '-'}</span></div>
+    ${isShaken && s.source ? `<div class="detail-row"><span class="detail-label">満了日の根拠</span><span class="detail-value">${SHAKEN_SOURCE[s.source]}</span></div>` : ''}
     ${isShaken ? '' : `<div class="detail-row"><span class="detail-label">次回（距離）</span><span class="detail-value">${s.nextMileage ? s.nextMileage.toLocaleString() + ' km' : '-'}</span></div>`}
     <div class="detail-row"><span class="detail-label">前回（日付）</span><span class="detail-value">${s.lastDate ? fmtDate(s.lastDate) : '-'}</span></div>
     <div class="detail-row"><span class="detail-label">前回（距離）</span><span class="detail-value">${s.lastMileage != null ? s.lastMileage.toLocaleString() + ' km' : '-'}</span></div>
     ${item.notes ? `<div class="detail-row"><span class="detail-label">備考</span><span class="detail-value" style="white-space:pre-wrap">${esc(item.notes)}</span></div>` : ''}
-    <div class="modal-section-title">メンテナンス履歴</div>
+    <div class="modal-section-title">${isShaken ? '車検の履歴' : 'メンテナンス履歴'}</div>
     ${histHtml}`;
 
   document.getElementById('btn-record').textContent = isShaken ? '🔧 車検を記録する' : '🔧 メンテナンスを記録する';
@@ -1791,21 +1874,24 @@ function showDetailModal(carId, itemId) {
 
 function planBoxHTML(item, car) {
   const p = item.plan, ps = planState(item, car);
+  const isShaken = item.kind === SHAKEN;
   const when = p ? [p.date ? fmtDate(p.date) : '', p.km ? `${p.km.toLocaleString()} km` : ''].filter(Boolean).join(' または ') : '';
-  const head = !p ? 'メンテナンス予定'
+  const head = !p ? (isShaken ? '車検の予定' : 'メンテナンス予定')
     : ps === 'due' ? '予定の時期になりました'
     : when ? `${when} まで通知しません` : '記録するまで通知しません';
   return `<div class="resv-box${ps === 'due' ? ' expired' : ''}">
     <div class="resv-title">${esc(head)}</div>
-    <p class="resv-desc">${!p
+    <p class="resv-desc">${isShaken
+      ? '車検の予約日などを入れると、その日までバッジと通知の対象から外れます。空欄なら記録するまで外れます。満了日を過ぎた場合は、予定があってもお知らせします。'
+      : !p
       ? '今すぐ対応しない場合に、次に対応する時期を決めておけます。指定した日付か走行距離（早く来た方）になるまで、バッジと通知の対象から外れます。どちらも空欄なら、記録するまで外れます。'
       : ps === 'due' ? `予定（${esc(when)}）になりました。メンテナンスしたら記録してください。さらに延ばす場合は予定を変更してください。`
       : 'メンテナンスを記録すると予定は自動で外れます。'}</p>
     <div class="plan-grid">
       <label class="plan-label" for="plan-date">日付（任意）</label>
-      <label class="plan-label" for="plan-km">走行距離 km（任意）</label>
+      ${isShaken ? '<span></span>' : '<label class="plan-label" for="plan-km">走行距離 km（任意）</label>'}
       <input type="date" id="plan-date" class="form-control" value="${p?.date || ''}">
-      <input type="number" id="plan-km" class="form-control" value="${p?.km || ''}" min="0" step="100" inputmode="numeric" placeholder="例: ${(Math.ceil(car.totalMileage / 1000) * 1000 + 3000).toLocaleString('en-US', { useGrouping: false })}">
+      ${isShaken ? '' : `<input type="number" id="plan-km" class="form-control" value="${p?.km || ''}" min="0" step="100" inputmode="numeric" placeholder="例: ${(Math.ceil(car.totalMileage / 1000) * 1000 + 3000).toLocaleString('en-US', { useGrouping: false })}">`}
     </div>
     <div class="plan-actions">
       ${p ? '<button class="resv-cancel" onclick="cancelPlan()">予定を取り消す</button>' : '<span></span>'}
@@ -1830,6 +1916,8 @@ function setRecordEditMode(rec) {
   document.getElementById('mr-save').textContent = rec ? '更新' : '保存';
   document.getElementById('mr-edit-banner').style.display = rec ? 'flex' : 'none';
   if (rec) document.getElementById('mr-edit-label').textContent = `${fmtDate(rec.date)} の記録を編集中`;
+  document.getElementById('mr-expiry-wrap').style.display = isShaken ? 'block' : 'none';
+  document.getElementById('mr-expiry').value = rec?.expiry || '';
 }
 
 function showRecordModal() {
@@ -1859,13 +1947,23 @@ function saveRecordModal() {
   const notes = document.getElementById('mr-notes').value.trim();
   if (!date || !mileage) { alert('日付と走行距離を入力してください'); return; }
   const car = state.cars.find(c => c.id === modalCtx.carId);
-  const rec = modalCtx.editRecordId && car?.items.find(i => i.id === modalCtx.itemId)?.records.find(r => r.id === modalCtx.editRecordId);
+  const item = car?.items.find(i => i.id === modalCtx.itemId);
+  const isShaken = item?.kind === SHAKEN;
+  const expiry = isShaken ? document.getElementById('mr-expiry').value : '';
+  if (expiry && expiry <= date) { alert('車検証の満了日は、実施日より後の日付を入れてください'); return; }
+  let rec = modalCtx.editRecordId && item?.records.find(r => r.id === modalCtx.editRecordId);
   if (rec) {
     Object.assign(rec, { date, mileage: +mileage, notes });
     if (+mileage > car.totalMileage) car.totalMileage = +mileage;
     save();
   } else {
-    addRecord(modalCtx.carId, modalCtx.itemId, date, mileage, notes);
+    rec = addRecord(modalCtx.carId, modalCtx.itemId, date, mileage, notes);
+  }
+  if (isShaken && rec) {
+    if (expiry) rec.expiry = expiry; else delete rec.expiry;
+    // 車検の欄で入力した日と同じか新しい満了日が入ったら、記録の方を使う
+    if (expiry && item.expiry && expiry >= item.expiry) { delete item.expiry; delete item.expirySetOn; }
+    save();
   }
   closeModal('modal-record');
   showDetailModal(modalCtx.carId, modalCtx.itemId);
